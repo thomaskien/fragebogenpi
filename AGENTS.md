@@ -26,7 +26,7 @@ Aenderung am Anamnesebogen lesen.
 Die derzeit bestaetigten Basisversionen sind:
 
 ```text
-fragebogenpi.sh v1.7.3
+fragebogenpi.sh v1.7.4
 wartezimmer.sh v1.5.8
 ```
 
@@ -106,12 +106,22 @@ Diese Punkte sind in `fragebogenpi.sh` seit v1.5.9 umgesetzt:
   - bei bestehender Installation als eigener Modus auswaehlbar
   - bestehende WLAN-, LAN-, Hostname-, Firewall- und Samba-Konfiguration bleibt unangetastet
   - neuer Share `formulare` -> `/srv/fragebogenpi/formulare`
-  - `anamnesebogen.yaml` wird als `anam.yaml` in den neuen Formular-Share kopiert
+  - bis v1.7.3 wurde `anamnesebogen.yaml` als `anam.yaml` in den Formular-Share kopiert
   - bei einem Tablet wird `tablet.php` bereitgestellt
   - bei mehreren Tablets werden `tablet1.php` bis `tabletN.php` bereitgestellt
   - GDT-Eingaben verwenden `anam-i.gdt` beziehungsweise `1-anam-i.gdt`
 
 ## Aktueller Funktionsumfang
+
+### Installer seit v1.7.4
+
+- Bootstrap installiert `selfie.php`, `befund.php`, `tablet.php` und `datenschutz.php` im WLAN-Webroot.
+- Vollinstallation und Modus 5 ergaenzen fehlende Standardboegen aus `_yaml/` direkt in `formulare`.
+  `ana.yaml` bedient `ana` und `anam`. Bestehende Praxisfassungen, numerische Prioritaeten
+  und deklarierte Formular-IDs haben beim Ergaenzen Vorrang. Modus 2 aktualisiert nur den WLAN-Webroot.
+- Datenschutz bekommt TCPDF und bei Ersteinrichtung genau eine Vorlage als `datenschutz.yaml`.
+  Standard ist die allgemeine Erklaerung. Die anonymisierte Aktenuebernahme ist auswaehlbar.
+- Regressionstest: `python3 tests/installer_forms_test.py`.
 
 ### Folgeformulare im Tablet-Betrieb
 

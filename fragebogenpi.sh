@@ -4,11 +4,17 @@
 # Projekt: fragebogenpi
 # Autor: Thomas Kienzle
 #
-# Version: 1.7.3
+# Version: 1.7.4
 #
 # =========================
 # Changelog (vollständig)
 # =========================
+#
+# - 1.7.4 (2026-11-29)
+#   * Bootstrap lädt die vier aktuellen Webprogramme. Archivierte Anamnesedateien entfallen.
+#   * Vollinstallation und Modus 5 ergänzen fehlende YAML-Vorlagen direkt im Formular-Share.
+#   * Praxisformulare, Prioritäten und GDT-Kennungen werden beim Ergänzen berücksichtigt.
+#   * Datenschutz erhält seinen PHP-Handler, TCPDF und eine auswählbare Formularvorlage.
 #
 # - 1.7.3 (2026-09-30)
 #   * HTTPS-Erneuerungsdienst erlaubt Chronys lokalen Antwortsocket trotz Dateisystemschutz.
@@ -370,7 +376,7 @@ WIFI_COUNTRY="DE"
 # -------------------------
 # UI / Logging
 # -------------------------
-VERSION="1.7.3"
+VERSION="1.7.4"
 STEP_NO=0
 
 banner() {
@@ -917,7 +923,7 @@ install_packages_full() {
 
   log "Installiere benötigte Pakete..."
   DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    apache2 php libapache2-mod-php php-gd php-yaml \
+    apache2 php php-cli libapache2-mod-php php-gd php-yaml php-tcpdf \
     samba samba-common-bin smbclient \
     hostapd dnsmasq \
     nftables chrony \
@@ -929,7 +935,7 @@ install_packages_full() {
     sudo \
     iw
 
-  ok "Pakete installiert (inkl. chrony, php-gd, php-yaml, curl, unattended-upgrades, sudo, iw, samba-common-bin, smbclient)"
+  ok "Pakete installiert (inkl. chrony, php-gd, php-yaml, php-tcpdf, curl, unattended-upgrades, sudo, iw, samba-common-bin, smbclient)"
 }
 
 install_packages_time_server_only() {
@@ -944,6 +950,12 @@ install_packages_webroot_only() {
   apt-get update -y
   DEBIAN_FRONTEND=noninteractive apt-get install -y curl
   ok "curl ist verfügbar"
+}
+
+install_packages_tablets_only() {
+  step "Pakete für Tablet-Formulare und Datenschutz-PDF sicherstellen"
+  apt-get update -y
+  DEBIAN_FRONTEND=noninteractive apt-get install -y curl php-cli php-yaml php-gd php-tcpdf
 }
 
 install_packages_users_only() {
@@ -3348,39 +3360,103 @@ EOF
   ok "Auto-Updates aktiviert (APT periodic + unattended-upgrades)"
 }
 
-download_tablet_php_only() {
-  step "Tablet-Programm aktualisieren"
+download_webroot_file() (
+  local name="$1" backup="${2:-no}" dst="${WEBROOT}/$1" stage
+  local url="${BOOTSTRAP_URL%/*}/$name"
+  mkdir -p "$(dirname "$dst")"
+  stage="$(mktemp -d "${dst%/*}/.fragebogenpi-download.XXXXXXXX")"
+  cd -- "$stage"
+  trap 'rm -f -- datei; rmdir -- "$stage"' EXIT
+  log "Download: $name"
+  curl -fsSL "$url" -o datei || die "Download fehlgeschlagen: $url"
+  chmod 0644 datei
+  chown www-data:www-data datei
+  if [[ "$backup" == "yes" ]]; then backup_file "$dst"; fi
+  mv -f -- datei "$dst"
+)
 
-  ensure_command curl curl
-  local base_url tmp dst
-  base_url="$(echo "$BOOTSTRAP_URL" | sed 's#^\(.*\)/[^/]*$#\1#')"
-  dst="${WEBROOT}/tablet.php"
-  tmp="$(mktemp)"
-  trap 'rm -f "$tmp"; trap - RETURN' RETURN
+download_tablet_programs() {
+  step "Tablet-Programm und Datenschutz-Handler aktualisieren"
+  download_webroot_file tablet.php yes
+  download_webroot_file datenschutz.php yes
+}
 
-  curl -fsSL "${base_url}/tablet.php" -o "$tmp" || die "Download fehlgeschlagen: tablet.php"
-  mkdir -p "$WEBROOT"
-  backup_file "$dst"
-  mv "$tmp" "$dst"
-  chown www-data:www-data "$dst" || true
-  chmod 0644 "$dst"
-  ok "tablet.php aktualisiert"
+missing_tablet_forms() {
+  runuser -u www-data -- php -d yaml.decode_php=0 -- "$SHARE_FORMULARE" <<'PHP_FORM_IDS'
+<?php
+$dir = $argv[1];
+if (!function_exists('yaml_parse_file')) {
+    fwrite(STDERR, "Formularprüfung benötigt die PHP-Erweiterung php-yaml.\n");
+    exit(1);
+}
+$names = $aliases = [];
+foreach (new DirectoryIterator($dir) as $file) {
+    if (!$file->isFile() || !preg_match('/^(?:[0-9]+-)?([a-z][a-z0-9_-]*)\.yaml$/D', $file->getFilename(), $m)) continue;
+    $names[$m[1]] = true;
+    $data = @yaml_parse_file($file->getPathname());
+    foreach ((array)($data['meta']['form_ids'] ?? []) as $alias) {
+        if (is_string($alias)) $aliases[$alias] = true;
+    }
+    if (($data['meta']['handler'] ?? '') === 'datenschutz.php' && !is_file("$dir/datenschutz.yaml")) {
+        fwrite(STDERR, "Hinweis: datenschutz.php erwartet die gewählte Praxisvorlage unter formulare/datenschutz.yaml.\n");
+    }
+}
+// tablet.php bevorzugt Dateinamen (auch mit Priorität) vor deklarierten Aliasen.
+foreach (['act', 'alka', 'bart', 'cat', 'fage', 'goeb', 'isi', 'phq2', 'phq9', 'ana', 'datenschutz'] as $name) {
+    if (isset($names[$name]) || isset($aliases[$name])) continue;
+    if ($name === 'ana' && isset($aliases['anam']) && !isset($names['anam'])) {
+        fwrite(STDERR, "Eigene Vorlage für den Alias anam gefunden. Für ana bitte die gewünschte Zuordnung prüfen.\n");
+        continue;
+    }
+    if ($name === 'datenschutz' && (isset($names['dsgv']) || isset($aliases['dsgv']))) continue;
+    echo $name, "\n";
+}
+PHP_FORM_IDS
+}
+
+install_tablet_forms() {
+  step "Fehlende Vorlagen im Formular-Share ergänzen"
+  local missing name source
+  mkdir -p "$SHARE_FORMULARE"
+  missing="$(missing_tablet_forms)" || die "Bestehende Formularkennungen konnten nicht geprüft werden."
+  if [[ -z "$missing" ]]; then
+    ok "Vorlagen sind bereits eingerichtet."
+    return 0
+  fi
+  local privacy_source="datenschutz"
+  if grep -qx datenschutz <<< "$missing" &&
+     ask_yes_no "Datenschutz-Vorlage mit Einwilligung zur Patientenaktenübernahme verwenden? (Standard: allgemeine Datenschutzerklärung)" "n"; then
+    privacy_source="datenschutz-v1.6.1-anonymisiert"
+  fi
+
+  # Verzeichnis auf demselben Dateisystem: erst vollständig laden, dann ohne Überschreiben verlinken.
+  (
+    local stage
+    stage="$(runuser -u www-data -- mktemp -d "${SHARE_FORMULARE}/.fragebogenpi-install.XXXXXXXX")"
+    trap 'runuser -u www-data -- rm -rf -- "$stage"' EXIT
+    while IFS= read -r name; do
+      source="$name"
+      if [[ "$name" == datenschutz ]]; then source="$privacy_source"; fi
+      log "Lade Formular: _yaml/${source}.yaml"
+      runuser -u www-data -- curl -fsSL "${BOOTSTRAP_URL%/*}/_yaml/${source}.yaml" -o "${stage}/${name}.yaml" ||
+        die "Download fehlgeschlagen: _yaml/${source}.yaml"
+      runuser -u www-data -- chmod 0664 "${stage}/${name}.yaml"
+    done <<< "$missing"
+    local still_missing
+    still_missing="$(missing_tablet_forms)"
+    while IFS= read -r name; do
+      grep -qx "$name" <<< "$still_missing" || continue
+      runuser -u www-data -- ln "${stage}/${name}.yaml" "$SHARE_FORMULARE/" ||
+        die "Formular konnte nicht neu angelegt werden: ${name}.yaml. Bitte Bestand prüfen."
+    done <<< "$missing"
+  )
+  ok "Fehlende Formularvorlagen in ${SHARE_FORMULARE} ergänzt."
 }
 
 install_tablet_endpoints() {
-  step "Tablet-Endpunkte und Formularvorlage bereitstellen"
+  step "Tablet-Endpunkte bereitstellen"
 
   [[ -f "${WEBROOT}/tablet.php" ]] || die "tablet.php fehlt im WLAN-Webroot."
-  [[ -f "${WEBROOT}/anamnesebogen.yaml" ]] || die "anamnesebogen.yaml fehlt im WLAN-Webroot."
-  mkdir -p "$SHARE_FORMULARE"
-
-  if [[ ! -f "${SHARE_FORMULARE}/anam.yaml" ]]; then
-    cp -a "${WEBROOT}/anamnesebogen.yaml" "${SHARE_FORMULARE}/anam.yaml"
-  else
-    log "Bestehende Formularvorlage anam.yaml bleibt erhalten."
-  fi
-  chown www-data:www-data "${SHARE_FORMULARE}/anam.yaml" || true
-  chmod 0664 "${SHARE_FORMULARE}/anam.yaml"
 
   chown www-data:www-data "${WEBROOT}/tablet.php" || true
   chmod 0644 "${WEBROOT}/tablet.php"
@@ -3409,16 +3485,13 @@ install_tablet_endpoints() {
   done
 
   save_tablet_count
-  ok "Tablet-Betrieb eingerichtet (${TABLET_COUNT} Tablet(s)); anamnesebogen.yaml wurde als anam.yaml bereitgestellt"
+  ok "Tablet-Betrieb für ${TABLET_COUNT} Tablet(s) eingerichtet"
 }
 
 download_bootstrap_files_to_webroot() {
   step "WLAN-Webroot Bootstrap: Dateiliste laden und Dateien herunterladen"
 
   ensure_command curl curl
-
-  local base_url
-  base_url="$(echo "$BOOTSTRAP_URL" | sed 's#^\(.*\)/[^/]*$#\1#')"
 
   log "Lade Bootstrap-Liste:"
   log "  ${BOOTSTRAP_URL}"
@@ -3443,18 +3516,7 @@ download_bootstrap_files_to_webroot() {
 
     sanitize_relpath_or_die "$line"
 
-    local url="${base_url}/${line}"
-    local dst="${WEBROOT}/${line}"
-    local dst_dir
-    dst_dir="$(dirname "$dst")"
-    mkdir -p "$dst_dir"
-
-    log "Download: ${line}"
-    curl -fsSL "$url" -o "$dst" || die "Download fehlgeschlagen: ${url}"
-
-    chown www-data:www-data "$dst" || true
-    chmod 0644 "$dst" || true
-
+    download_webroot_file "$line"
     count_ok=$((count_ok+1))
   done < "$tmp_list"
 
@@ -3565,8 +3627,8 @@ write_credentials_file_if_requested() {
     echo
     echo "== Tablet-/Formularbetrieb =="
     echo "Tablets: ${TABLET_COUNT}"
-    echo "Einzelgerät: anam-i.gdt / anam-o.gdt"
-    echo "Mehrgerätebetrieb: <tablet-id>-anam-i.gdt / <tablet-id>-anam-o.gdt"
+    echo "Einzelgerät: ana-i.gdt / ana-o.gdt (auch anam)"
+    echo "Mehrgerätebetrieb: <tablet-id>-ana-i.gdt / <tablet-id>-ana-o.gdt (auch anam)"
     echo
     echo "== PHP Optionen =="
     echo "upload_max_filesize=${PHP_UPLOAD_MAX}"
@@ -3667,11 +3729,12 @@ main() {
     step "Modus: Nur Tablet-/Formularbetrieb einrichten / aktualisieren"
     log "WLAN, LAN, Hostname, Firewall, Apache-Grundkonfiguration und bestehende Shares bleiben unverändert."
 
-    install_packages_webroot_only
+    install_packages_tablets_only
     ask_tablet_count
     setup_formulare_dir_only
     setup_samba_tablet_only
-    download_tablet_php_only
+    download_tablet_programs
+    install_tablet_forms
     install_tablet_endpoints
 
     step "Abschluss (Tablet-/Formularbetrieb)"
@@ -3686,7 +3749,7 @@ main() {
       done
     fi
     echo "Formular-Share: \\\\<LAN-IP-des-Pi>\\formulare -> ${SHARE_FORMULARE}"
-    echo "Eingangs-GDT: anam-i.gdt beziehungsweise 1-anam-i.gdt"
+    echo "Eingangs-GDT: ana-i.gdt beziehungsweise 1-ana-i.gdt (auch anam)"
     echo "Bestehende WLAN-/Netzwerk-Konfiguration wurde nicht verändert."
     echo
     exit 0
@@ -3731,7 +3794,9 @@ main() {
     log "Netzwerk/Samba/Firewall/Passwörter bleiben unverändert."
 
     install_packages_webroot_only
-    setup_webroot_perms
+    if [[ ! -d "$WEBROOT_WLAN" ]]; then
+      install -d -o www-data -g www-data -m 2775 "$WEBROOT_WLAN"
+    fi
     download_bootstrap_files_to_webroot
 
     step "Abschluss (Webroot-Update)"
@@ -3810,6 +3875,7 @@ main() {
 
   configure_php_settings
   download_bootstrap_files_to_webroot
+  install_tablet_forms
   install_tablet_endpoints
   enable_auto_updates
 

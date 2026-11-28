@@ -97,7 +97,7 @@ Das Projekt richtet einen Raspberry Pi so ein, dass:
 einloggen in den raspberry pi über SSH oder mit tastatur und maus eine kommandozeile öffnen
 
 ```bash
-wget https://raw.githubusercontent.com/thomaskien/fragebogenpi/refs/heads/main/fragebogenpi.sh
+wget -O fragebogenpi.sh https://raw.githubusercontent.com/thomaskien/fragebogenpi/refs/heads/main/fragebogenpi.sh
 chmod +x fragebogenpi.sh
 sudo bash ./fragebogenpi.sh
 ```
@@ -118,6 +118,15 @@ Tablet-Auswahl. Details, Sicherung, Timer und Abnahme: [HTTPS-Betrieb](HTTPS.md)
 Version **1.7.3** behebt den Chrony-Zugriff im geschützten Erneuerungsdienst.
 Bestehende HTTPS-Installationen dafür erneut mit Modus 7 aktualisieren; die
 installierte Root-CA bleibt erhalten.
+
+Seit **1.7.4** lädt der Installer die vier Webprogramme `tablet.php`,
+`datenschutz.php`, `selfie.php` und `befund.php` in den WLAN-Webroot.
+Wer beim Download von `anamnesebogen.php` einen 404 erhalten hat, lädt das
+Installationsskript erneut. Für einen abgebrochenen Erstaufbau die
+Vollinstallation bis zum Abschluss durchlaufen. Für ein bereits eingerichtetes
+System aktualisiert **Modus 5** die Tablet-Programme samt nummerierten
+Endpunkten und ergänzt die fehlenden Formularvorlagen. **Modus 2** dient dem
+reinen Webroot-Update.
 
 Für den **Wartezimmer-Aufrufschirm** auf ZWEITEM Raspberry pi:
 
@@ -149,6 +158,18 @@ Der Installer fragt, ob ein oder mehrere Tablets verwendet werden. Die
 PHP-Dateien muessen bei mehreren Tablets nicht manuell dupliziert werden.
 Der Installer legt automatisch `tablet1.php`, `tablet2.php` usw. an, maximal
 bis `tablet9.php`.
+
+Vollinstallation und Modus 5 installieren die Standardbögen aus `_yaml/` im
+Formular-Share `/srv/fragebogenpi/formulare`. `ana.yaml` unterstützt die
+GDT-Kennungen `ana` und `anam`. Eine vorhandene eigene `anam.yaml` hat für
+`anam-i.gdt` Vorrang. Eigene Vorlagen und Prioritäten wie `5-act.yaml`
+bleiben beim Ergänzen der fehlenden Bögen erhalten.
+
+Für `dsgv-i.gdt` installiert der Installer `datenschutz.php` und das PDF-Paket
+`php-tcpdf`. Bei erstmaliger Einrichtung ist die allgemeine Datenschutzerklärung
+vorausgewählt. Auf Wunsch wird die Vorlage zur Patientenaktenübernahme verwendet.
+Die gewählte Fassung liegt als `datenschutz.yaml` im Formular-Share. Vor dem
+Einsatz die Platzhalter und den Text an die eigene Praxis anpassen.
 
 Bei nur einem Tablet wird verwendet:
 
@@ -223,17 +244,17 @@ Praxis muss pruefen, ob der Import bereits erfolgt ist, bevor sie den Auftrag
 bereinigt. Eine moeglicherweise schon importierte Antwort wird nicht automatisch
 ein zweites Mal erzeugt.
 
-Zum Aktualisieren `tablet.php` (bei mehreren Tablets entsprechend auch
-`tablet1.php` bis `tabletN.php`) im WLAN-Webroot ersetzen und die benoetigten
-YAML-Dateien aus `_yaml/` in den Formular-Share uebernehmen. Bereits nach dem
-alten Verfahren erzeugte Folge-GDTs bleiben eigenstaendige Auftraege; das Update
-daher zwischen abgeschlossenen Formularfolgen durchfuehren.
+Für Programmupdates und fehlende Formulare Modus 5 verwenden. Änderungen an
+bereits vorhandenen YAML-Vorlagen bei Bedarf mit der Praxisfassung abgleichen.
+Bereits nach dem alten Verfahren erzeugte Folge-GDTs bleiben eigenständige
+Aufträge. Das Update daher zwischen abgeschlossenen Formularfolgen durchführen.
 
 Regressionstest ohne Zugriff auf reale Patientendaten:
 
 ```bash
 php -l tablet.php
 php tests/tablet_form_chains_test.php
+python3 tests/installer_forms_test.py
 ```
 
 
