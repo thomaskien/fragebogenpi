@@ -12,7 +12,15 @@
 #
 # - 1.7.4 (2026-11-29)
 #   * Bootstrap lädt die vier aktuellen Webprogramme. Archivierte Anamnesedateien entfallen.
-#   * Vollinstallation und Modus 5 ergänzen fehlende YAML-Vorlagen direkt im Formular-Share.
+#   * Bei einer Erstinstallation richtet der Installer die Tablet-Programme ein und ergänzt
+#     fehlende Vorlagen im Formular-Share. Ist der Erstaufbau mit dem 404-Fehler bei
+#     anamnesebogen.php abgebrochen, den neuen Installer starten und im Auswahlmenü
+#     „1) Vollständige Neu-Konfiguration“ wählen. Dabei werden auch Passwörter neu gesetzt.
+#   * Auf einem bereits eingerichteten Pi fragt der Installer „Was soll ich tun?“.
+#     Für ein Tablet-Update „5) Nur Tablet-/Formularbetrieb einrichten / aktualisieren“
+#     wählen (5 eingeben und Enter drücken). Das aktualisiert die Tablet-Programme
+#     und ergänzt fehlende Formularvorlagen in der Freigabe „formulare“.
+#   * „2) Nur Webroot-Update“ aktualisiert ausschließlich die Webprogramme im WLAN-Webroot.
 #   * Praxisformulare, Prioritäten und GDT-Kennungen werden beim Ergänzen berücksichtigt.
 #   * Datenschutz erhält seinen PHP-Handler, TCPDF und eine auswählbare Formularvorlage.
 #
