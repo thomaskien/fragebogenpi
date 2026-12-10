@@ -3,6 +3,11 @@ declare(strict_types=1);
 
 /*
  * fragebogenpi Wartezimmer-Server
+ * Version: 1.7.5 (gemeinsam mit fragebogenpi.sh)
+ *
+ * Changelog:
+ * - 1.7.5 (2026-12-10): GDT-Namen wie tablet.php aus CP437 dekodieren und
+ *   vor der konfigurierten Kuerzung nach ASCII umsetzen (ae/oe/ue/ss).
  *
  * Liest pro Anfrage genau die aelteste GDT-Datei aus dem separaten
  * Wartezimmer-Share, gibt ausschliesslich die konfigurierte Namensdarstellung
@@ -32,13 +37,35 @@ function value_to_utf8(string $value): string
     }
 
     if (function_exists('iconv')) {
-        $converted = @iconv('Windows-1252', 'UTF-8//IGNORE', $value);
-        if (is_string($converted)) {
-            return trim($converted);
+        // Gleiche Reihenfolge wie req_to_utf8_for_ui() in tablet.php.
+        foreach (['CP437', 'ISO-8859-1', 'Windows-1252'] as $encoding) {
+            $converted = @iconv($encoding, 'UTF-8//IGNORE', $value);
+            if (is_string($converted) && $converted !== '') {
+                return trim($converted);
+            }
         }
     }
 
     return preg_replace('/[^\x20-\x7E]/', '', $value) ?? '';
+}
+
+function translit_for_ui(string $raw): string
+{
+    $value = value_to_utf8($raw);
+    // Bewaehrte Namensdarstellung aus tablet.php; keine zusaetzliche Abhaengigkeit.
+    $value = strtr($value, [
+        'Ä'=>'Ae','Ö'=>'Oe','Ü'=>'Ue','ä'=>'ae','ö'=>'oe','ü'=>'ue','ß'=>'ss',
+        '’'=>"'","´"=>"'","`"=>"'","“"=>'"',"”"=>'"',"„"=>'"',"–"=>'-',"—"=>'-',"…"=>'...',
+    ]);
+
+    if (function_exists('iconv')) {
+        $converted = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $value);
+        if (is_string($converted) && $converted !== '') {
+            $value = $converted;
+        }
+    }
+
+    return preg_replace('/[^\x20-\x7E]/', '?', $value) ?? $value;
 }
 
 function parse_patient_name(string $gdt): array
@@ -52,7 +79,7 @@ function parse_patient_name(string $gdt): array
         }
 
         $field = substr($line, 3, 4);
-        $value = value_to_utf8(substr($line, 7));
+        $value = translit_for_ui(substr($line, 7));
 
         if ($field === '3102' && $value !== '') {
             $firstName = $value;

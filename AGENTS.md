@@ -26,7 +26,7 @@ Aenderung am Anamnesebogen lesen.
 Die derzeit bestaetigten Basisversionen sind:
 
 ```text
-fragebogenpi.sh v1.7.4
+fragebogenpi.sh v1.7.5
 wartezimmer.sh v1.5.8
 ```
 
@@ -113,6 +113,16 @@ Diese Punkte sind in `fragebogenpi.sh` seit v1.5.9 umgesetzt:
 
 ## Aktueller Funktionsumfang
 
+### Wartezimmer-Namenskonvertierung seit v1.7.5
+
+- `wartezimmer-server.php` folgt der Version des Haupt-Pi-Installers.
+- GDT-Namen werden wie in `tablet.php` dekodiert: gueltiges UTF-8 beibehalten,
+  sonst CP437 zuerst. Danach ASCII-Darstellung mit ae/oe/ue/ss vor der
+  konfigurierten Kuerzung. Kein neuer Konfigurationsschalter und kein Logging.
+- Der Wartezimmer-Pi bleibt bei v1.5.8; Query- und Loeschverhalten bleiben gleich.
+- Regressionstest: `php tests/wartezimmer_server_test.php` (nur synthetische
+  GDTs im temporaeren Share, keine echten HTTP-Aufrufe).
+
 ### Installer seit v1.7.4
 
 - Bootstrap installiert `selfie.php`, `befund.php`, `tablet.php` und `datenschutz.php` im WLAN-Webroot.
@@ -157,6 +167,14 @@ Auftraege zur Klaerung erhalten; keine automatische Loeschung oder Vermischung.
 Regressionstest: `php tests/tablet_form_chains_test.php`.
 
 ### Netzwerk und WLAN
+
+Seit Installer 1.7.5 verwendet die Vollinstallation auf einer VM zwei vorhandene
+Adapter fuer Praxis-LAN und Fragebogennetz. Ein externes VLAN und dessen WLAN
+werden vorab bereitgestellt. Die Rollen stehen in `/etc/fragebogenpi/network-interfaces`.
+Zeitserver und HTTPS lesen sie bei der Nachruestung. Die VM-Firewall liegt in
+`/etc/fragebogenpi/network.nft` und verwendet die Namen der ausgewaehlten Adapter.
+Die folgenden Angaben zu `eth0`, `wlan0` und hostapd beschreiben den Raspberry Pi.
+Regressionstest: `python3 tests/installer_network_test.py`.
 
 - WLAN-Access-Point:
   - Interface: `wlan0`
@@ -206,6 +224,10 @@ Aktuelle relevante Regelstrategie:
 Wichtig: Fruehere Varianten mit `flush ruleset` fuehrten vermutlich zu fehlender Internet-Konnektivitaet auf dem Pi. Das darf nicht wieder eingefuehrt werden.
 
 ### Samba
+
+Seit 1.7.5 schreibt die Vollinstallation unter `[global]` die Werte
+`smb2 leases = no`, `oplocks = no` und `level2 oplocks = no`, auch fuer den
+GDT-Austausch im Wartezimmer. Samba bindet an Loopback und den Praxisadapter.
 
 Shares:
 

@@ -4,11 +4,25 @@
 # Projekt: fragebogenpi
 # Autor: Thomas Kienzle
 #
-# Version: 1.7.4
+# Version: 1.7.5
 #
 # =========================
 # Changelog (vollständig)
 # =========================
+#
+# - 1.7.5 (2026-12-10)
+#   * GDT-Austausch mit Windows/T2med: Die Vollinstallation setzt in smb.conf unter [global]
+#     smb2 leases = no, oplocks = no und level2 oplocks = no. Das gilt auch für wartezimmer-GDT.
+#     Wenn neue Antwortdateien oder gelöschte Aufträge unter Windows verspätet sichtbar sind,
+#     lassen sich diese drei Werte auf einem bestehenden Server gezielt nachtragen:
+#     https://github.com/thomaskien/fragebogenpi/wiki/Samba-und-GDT
+#   * Wartezimmer-Aufrufe: Der Hauptserver liest auch CP437-kodierte GDT-Namen und wandelt
+#     Umlaute vor der eingestellten Kürzung um (Müller → Mueller). Zum Aktualisieren im
+#     Installer „4) Nur Wartezimmer-Schnittstelle einrichten / aktualisieren“ wählen.
+#     Der Bildschirm-Pi verwendet weiterhin wartezimmer.sh 1.5.8.
+#   * Auf einer VM kann die Vollinstallation zwei vorhandene Adapter für Praxis-LAN und
+#     isoliertes Fragebogennetz verwenden. Das WLAN stellt dann ein externer Access Point bereit.
+#     Zeitserver- und HTTPS-Updates übernehmen die gespeicherte Adapterwahl.
 #
 # - 1.7.4 (2026-11-29)
 #   * Bootstrap lädt die vier aktuellen Webprogramme. Archivierte Anamnesedateien entfallen.
@@ -294,6 +308,8 @@ SET_HOSTNAME="yes"
 
 AP_INTERFACE="wlan0"
 LAN_INTERFACE="eth0"
+NETWORK_MODE="ap"
+NETWORK_CONFIG="/etc/fragebogenpi/network-interfaces"
 
 AP_SUBNET_CIDR="10.23.0.0/24"
 AP_IP="10.23.0.1"
@@ -304,7 +320,9 @@ AP_NETMASK="255.255.255.0"
 # Zeitserver für das isolierte WLAN
 CHRONY_CONF="/etc/chrony/chrony.conf"
 DNSMASQ_CONF="/etc/dnsmasq.d/fragebogenpi.conf"
-NFTABLES_CONF="/etc/nftables.conf"
+NFTABLES_MAIN_CONF="/etc/nftables.conf"
+NFTABLES_EXTERNAL_CONF="/etc/fragebogenpi/network.nft"
+NFTABLES_CONF="$NFTABLES_MAIN_CONF"
 SYSCTL_CONF="/etc/sysctl.d/99-fragebogenpi.conf"
 
 # Variante A: Shares außerhalb des Webroots
@@ -384,7 +402,7 @@ WIFI_COUNTRY="DE"
 # -------------------------
 # UI / Logging
 # -------------------------
-VERSION="1.7.4"
+VERSION="1.7.5"
 STEP_NO=0
 
 banner() {
@@ -689,6 +707,118 @@ ask_password_twice() {
   done
 }
 
+is_raspberry_pi() {
+  local model="/proc/device-tree/model"
+  [[ -r "$model" ]] && grep -aq '^Raspberry Pi' "$model"
+}
+
+valid_interface_name() {
+  [[ "$1" != "lo" && "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$ ]]
+}
+
+load_network_config() {
+  [[ -f "$NETWORK_CONFIG" ]] || return 0
+  local mode lan isolated extra
+  read -r mode lan isolated extra < "$NETWORK_CONFIG" &&
+    [[ "$mode" == "external" && -z "$extra" && "$isolated" != "$lan" ]] &&
+    valid_interface_name "$lan" && valid_interface_name "$isolated" ||
+    die "Ungültige Adapterzuordnung in ${NETWORK_CONFIG}."
+  NETWORK_MODE="$mode"
+  NFTABLES_CONF="$NFTABLES_EXTERNAL_CONF"
+  LAN_INTERFACE="$lan"
+  AP_INTERFACE="$isolated"
+}
+
+save_network_config() {
+  if [[ "$NETWORK_MODE" == "external" ]]; then
+    local tmp
+    mkdir -p "$(dirname "$NETWORK_CONFIG")"
+    tmp="$(mktemp "${NETWORK_CONFIG}.XXXXXX")"
+    printf 'external %s %s\n' "$LAN_INTERFACE" "$AP_INTERFACE" > "$tmp"
+    mv -f "$tmp" "$NETWORK_CONFIG"
+  elif [[ -f "$NETWORK_CONFIG" ]]; then
+    rm -f "$NETWORK_CONFIG"
+  fi
+}
+
+ask_interface() {
+  local role="$1" previous="$2" excluded="$3" answer name
+  shift 3
+  while true; do
+    read -r -p "Adapter für ${role}${previous:+ [$previous]}: " answer || die "Adapterwahl abgebrochen."
+    answer="${answer:-$previous}"
+    for name in "$@"; do
+      if [[ "$name" == "$answer" && "$name" != "$excluded" ]]; then
+        printf '%s' "$name"
+        return 0
+      fi
+    done
+    warn "Bitte einen der angezeigten Adapter wählen. Praxis-LAN und Fragebogennetz brauchen verschiedene Adapter."
+  done
+}
+
+check_external_network() {
+  local family routes addresses
+  for family in -4 -6; do
+    routes="$(ip "$family" route show default dev "$AP_INTERFACE")" || die "Standardroute konnte nicht geprüft werden."
+    [[ -z "$routes" ]] || die "${AP_INTERFACE} trägt eine Standardroute. Das Fragebogennetz braucht einen eigenen Adapter."
+  done
+  addresses="$(ip -j -4 addr show)" || die "IPv4-Adressen konnten nicht geprüft werden."
+  python3 - "$AP_INTERFACE" "$AP_IP" "$AP_SUBNET_CIDR" "$addresses" <<'PY_NET'
+import ipaddress
+import json
+import sys
+isolated, address, subnet, links = sys.argv[1:]
+network = ipaddress.ip_network(subnet)
+for link in json.loads(links):
+    for addr in link.get("addr_info", []):
+        cidr = ipaddress.ip_interface(f"{addr['local']}/{addr['prefixlen']}")
+        if link["ifname"] == isolated:
+            if str(cidr.ip) != address or cidr.network != network:
+                sys.exit(f"{isolated} trägt bereits {cidr}. Einen eigenen Adapter für das Fragebogennetz wählen.")
+        elif cidr.network.overlaps(network):
+            sys.exit(f"{network} überschneidet sich mit {cidr} auf {link['ifname']}. Adapterzuordnung prüfen.")
+PY_NET
+}
+
+select_network_interfaces() {
+  if is_raspberry_pi; then
+    NETWORK_MODE="ap"
+  elif [[ -d /sys/class/net/wlan0 && -d /sys/class/net/eth0 && "$NETWORK_MODE" == "ap" ]] &&
+       ask_yes_no "Lokalen Access Point auf wlan0 verwenden (Praxis-LAN auf eth0)?" "n"; then
+    NETWORK_MODE="ap"
+  else
+    local path name previous_lan="" previous_ap=""
+    local -a interfaces=()
+    if [[ "$NETWORK_MODE" == "external" ]]; then
+      previous_lan="$LAN_INTERFACE"
+      previous_ap="$AP_INTERFACE"
+    fi
+    NETWORK_MODE="external"
+    NFTABLES_CONF="$NFTABLES_EXTERNAL_CONF"
+    echo "Vorhandene Netzwerkadapter (Name, MAC-Adresse, IPv4):"
+    for path in /sys/class/net/*; do
+      name="${path##*/}"
+      if valid_interface_name "$name" && [[ -r "$path/type" && "$(cat "$path/type")" == 1 && ! -e "$path/master" ]]; then
+        interfaces+=("$name")
+        printf '  %-15s %-18s %s\n' "$name" "$(get_iface_mac "$name")" "$(get_iface_ipv4 "$name")"
+      fi
+    done
+    (( ${#interfaces[@]} >= 2 )) || die "Zwei getrennte Adapter erforderlich. Den zweiten VM-Adapter bzw. das VLAN zuerst bereitstellen."
+    echo "Für das Fragebogennetz den Adapter zum isolierten VLAN wählen. Hier stellt der Installer DHCP bereit."
+    LAN_INTERFACE="$(ask_interface "das Praxis-LAN" "$previous_lan" "" "${interfaces[@]}")"
+    AP_INTERFACE="$(ask_interface "das Fragebogennetz" "$previous_ap" "$LAN_INTERFACE" "${interfaces[@]}")"
+    check_external_network
+    ok "Praxis-LAN: ${LAN_INTERFACE}, Fragebogennetz: ${AP_INTERFACE} (${AP_IP}/24), WLAN über externen Access Point."
+    return
+  fi
+  NFTABLES_CONF="$NFTABLES_MAIN_CONF"
+  LAN_INTERFACE="eth0"
+  AP_INTERFACE="wlan0"
+  [[ -d /sys/class/net/wlan0 ]] || die "Interface wlan0 für den lokalen Access Point fehlt."
+  [[ -d /sys/class/net/eth0 ]] || warn "Interface eth0 für das Praxis-LAN fehlt."
+}
+
 get_iface_ipv4() {
   local iface="$1"
   ip -4 -o addr show dev "$iface" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1 || true
@@ -929,21 +1059,24 @@ install_packages_full() {
   apt-get update -y
   DEBIAN_FRONTEND=noninteractive apt-get upgrade -y
 
+  local -a network_packages=(dnsmasq)
+  if [[ "$NETWORK_MODE" == "ap" ]]; then
+    network_packages+=(hostapd iw)
+  fi
   log "Installiere benötigte Pakete..."
   DEBIAN_FRONTEND=noninteractive apt-get install -y \
     apache2 php php-cli libapache2-mod-php php-gd php-yaml php-tcpdf \
     samba samba-common-bin smbclient \
-    hostapd dnsmasq \
+    "${network_packages[@]}" \
     nftables chrony \
     acl openssl \
     avahi-daemon \
     python3 \
     curl \
     unattended-upgrades \
-    sudo \
-    iw
+    sudo
 
-  ok "Pakete installiert (inkl. chrony, php-gd, php-yaml, php-tcpdf, curl, unattended-upgrades, sudo, iw, samba-common-bin, smbclient)"
+  ok "Pakete installiert (Netzwerkpakete: ${network_packages[*]})"
 }
 
 install_packages_time_server_only() {
@@ -1073,6 +1206,11 @@ write_samba_global_block() {
    server min protocol = SMB2
    server max protocol = SMB3
 
+   # GDT-Dateien werden auch lokal außerhalb von Samba angelegt und gelöscht.
+   smb2 leases = no
+   oplocks = no
+   level2 oplocks = no
+
    create mask = 0664
    directory mask = 2775
    force create mode = 0664
@@ -1113,9 +1251,9 @@ strip_samba_share_sections() {
       drop["wartezimmer-gdt"]=1
       skip=0
     }
-    /^\[[^]]+\][[:space:]]*$/ {
+    /^[[:space:]]*\[[^]]+\][[:space:]]*$/ {
       section=$0
-      gsub(/^\[/, "", section)
+      gsub(/^[[:space:]]*\[/, "", section)
       gsub(/\][[:space:]]*$/, "", section)
       lower=tolower(section)
       skip=(lower in drop) ? 1 : 0
@@ -1129,7 +1267,7 @@ insert_samba_global_block() {
   local block_file="$2"
   local dst="$3"
 
-  if ! grep -qiE '^\[global\][[:space:]]*$' "$src"; then
+  if ! grep -qiE '^[[:space:]]*\[global\][[:space:]]*$' "$src"; then
     {
       echo "[global]"
       cat "$block_file"
@@ -1150,12 +1288,12 @@ insert_samba_global_block() {
       in_global=0
       inserted=0
     }
-    /^\[[^]]+\][[:space:]]*$/ {
+    /^[[:space:]]*\[[^]]+\][[:space:]]*$/ {
       if (in_global == 1 && inserted == 0) {
         print_block()
         inserted=1
       }
-      if (tolower($0) ~ /^\[global\][[:space:]]*$/) {
+      if (tolower($0) ~ /^[[:space:]]*\[global\][[:space:]]*$/) {
         in_global=1
       } else {
         in_global=0
@@ -1327,6 +1465,7 @@ setup_samba() {
       write_samba_waiting_room_block "$use_auth" "$valid_users_gdtpdf"
     fi
   } > "$tmp_final"
+  testparm -s "$tmp_final" >/dev/null || die "Erzeugte Samba-Konfiguration ist ungültig."
   cat "$tmp_final" > "$smbconf"
 
   if [[ "$use_auth" == "yes" ]]; then
@@ -1348,7 +1487,7 @@ setup_samba() {
   systemctl enable --now smbd nmbd || true
   systemctl restart smbd nmbd || true
 
-  ok "Samba läuft (nur LAN/eth0). Admin hat SSH+sudo."
+  ok "Samba eingerichtet (Praxis-LAN: ${LAN_INTERFACE}). Admin hat SSH+sudo."
 }
 
 strip_samba_waiting_room_share() {
@@ -1576,7 +1715,34 @@ EOF
 }
 
 configure_ap_ip() {
-  step "WLAN-AP IP auf wlan0 setzen (10.23.0.1/24)"
+  step "Adresse ${AP_IP}/24 für das Fragebogennetz auf ${AP_INTERFACE} setzen"
+  if [[ "$NETWORK_MODE" == "external" ]]; then
+    local device
+    device="$(systemd-escape --path --suffix=device "/sys/subsystem/net/devices/${AP_INTERFACE}")"
+    backup_file "$AP_IP_SERVICE"
+    cat > "$AP_IP_SERVICE" <<EOF
+[Unit]
+Description=fragebogenpi: Adresse für das Fragebogennetz auf ${AP_INTERFACE}
+Requires=${device}
+Wants=network-online.target
+After=${device} network-online.target
+Before=dnsmasq.service chrony.service fragebogenpi-apache-wlan.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/ip link set dev ${AP_INTERFACE} up
+ExecStart=/usr/sbin/ip address replace ${AP_IP}/24 dev ${AP_INTERFACE}
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable fragebogenpi-ap-ip.service
+    systemctl restart fragebogenpi-ap-ip.service || print_service_debug_and_die "fragebogenpi-ap-ip.service"
+    [[ "$(get_iface_ipv4 "$AP_INTERFACE")" == "$AP_IP" ]] || die "${AP_IP} fehlt auf ${AP_INTERFACE}."
+    return
+  fi
   configure_nm_unmanage_wlan0
 
   if systemd_unit_exists "dhcpcd.service"; then
@@ -1603,7 +1769,7 @@ EOF
 
   local got_ip
   got_ip="$(get_iface_ipv4 "${AP_INTERFACE}")"
-  [[ "${got_ip:-}" == "$AP_IP" ]] || die "AP-IP konnte nicht gesetzt werden; wlan0 hat '${got_ip:-<leer>}' statt '${AP_IP}'."
+  [[ "${got_ip:-}" == "$AP_IP" ]] || die "AP-IP konnte nicht gesetzt werden; ${AP_INTERFACE} hat '${got_ip:-<leer>}' statt '${AP_IP}'."
 
   ok "AP-IP gesetzt (${AP_INTERFACE} = ${AP_IP})"
 }
@@ -1670,8 +1836,7 @@ import sys
 
 path, interface, subnet, address, target = sys.argv[1:]
 lines = open(path, encoding="utf-8").read().splitlines(keepends=True)
-rule = f'    iif "{interface}" ip saddr {subnet} ip daddr {address} udp dport 123 accept comment "fragebogenpi-ntp"\n'
-anchor = re.compile(r'^\s*iif\s+"' + re.escape(interface) + r'"\s+drop\s*$')
+anchor = re.compile(r'^\s*iif(?:name)?\s+"' + re.escape(interface) + r'"\s+drop\s*$')
 depth = 0
 table_depth = input_depth = None
 tables = inputs = 0
@@ -1697,6 +1862,8 @@ for index, line in enumerate(lines):
 
 if tables != 1 or inputs != 1 or len(anchors) != 1 or depth != 0:
     raise SystemExit("Erwartet: eigene Tabelle mit genau einer input-Chain und WLAN-drop-Regel")
+selector = lines[anchors[0]].split()[0]
+rule = f'    {selector} "{interface}" ip saddr {subnet} ip daddr {address} udp dport 123 accept comment "fragebogenpi-ntp"\n'
 if marked:
     if len(marked) != 1 or lines[marked[0]].strip() != rule.strip() or marked[0] >= anchors[0]:
         raise SystemExit("Markierte NTP-Regel ist unbekannt oder steht hinter der WLAN-Sperre")
@@ -1818,16 +1985,9 @@ activate_time_server_only_changes() (
   ok "DHCP-Option 42 und einzelne NTP-Firewallregel aktiv"
 )
 
-setup_ap_hostapd_dnsmasq() {
-  step "WLAN Access Point (hostapd) + DHCP (dnsmasq) konfigurieren"
+configure_local_access_point() {
   local wifi_pw="$1"
-
   log "Konfiguriere WLAN-Access-Point '${AP_SSID}' auf ${AP_INTERFACE}..."
-
-  local got_ip
-  got_ip="$(get_iface_ipv4 "${AP_INTERFACE}")"
-  [[ "${got_ip:-}" == "$AP_IP" ]] || die "AP-IP fehlt auf ${AP_INTERFACE}."
-
   local hostapd_conf="/etc/hostapd/hostapd.conf"
   backup_file "$hostapd_conf"
   cat > "$hostapd_conf" <<EOF
@@ -1854,6 +2014,21 @@ EOF
   backup_file "$hostapd_default"
   sed -i 's|^#\?DAEMON_CONF=.*|DAEMON_CONF="/etc/hostapd/hostapd.conf"|' "$hostapd_default" || true
 
+  systemctl unmask hostapd >/dev/null 2>&1 || true
+  systemctl enable --now hostapd || true
+  systemctl restart hostapd || print_service_debug_and_die "hostapd.service"
+}
+
+setup_questionnaire_network() {
+  step "Fragebogennetz auf ${AP_INTERFACE} mit DHCP einrichten"
+  local got_ip
+  got_ip="$(get_iface_ipv4 "${AP_INTERFACE}")"
+  [[ "${got_ip:-}" == "$AP_IP" ]] || die "AP-IP fehlt auf ${AP_INTERFACE}."
+
+  if [[ "$NETWORK_MODE" == "ap" ]]; then
+    configure_local_access_point "$1"
+  fi
+
   local dnsmasq_conf="$DNSMASQ_CONF"
   backup_dnsmasq_file "$dnsmasq_conf"
 
@@ -1865,14 +2040,10 @@ EOF
 
   write_dnsmasq_ap_config "$dnsmasq_conf" "$dns_enabled"
 
-  systemctl unmask hostapd >/dev/null 2>&1 || true
-  systemctl enable --now hostapd || true
-  systemctl restart hostapd || print_service_debug_and_die "hostapd.service"
-
   systemctl enable --now dnsmasq || true
   systemctl restart dnsmasq || print_service_debug_and_die "dnsmasq.service"
 
-  ok "AP/DHCP aktiv"
+  ok "DHCP für das Fragebogennetz auf ${AP_INTERFACE} aktiv"
 }
 
 write_dnsmasq_ap_config() {
@@ -2663,7 +2834,6 @@ import re
 import sys
 source, target, interface, address = sys.argv[1:]
 lines = open(source, encoding='utf-8').read().splitlines(keepends=True)
-rule = f'    iif "{interface}" ip daddr {address} tcp dport 443 accept comment "fragebogenpi-https"\n'
 depth = 0
 table_depth = chain_depth = None
 tables = chains = 0
@@ -2677,7 +2847,7 @@ for i, line in enumerate(lines):
         chains += 1
         chain_depth = depth + 1
     elif chain_depth is not None and depth == chain_depth:
-        if code == f'iif "{interface}" drop':
+        if code in (f'iif "{interface}" drop', f'iifname "{interface}" drop'):
             anchors.append(i)
         if '"fragebogenpi-https"' in code:
             marked.append(i)
@@ -2688,6 +2858,8 @@ for i, line in enumerate(lines):
         table_depth = None
 if tables != 1 or chains != 1 or len(anchors) != 1 or depth != 0:
     raise SystemExit('Unbekannte Firewallstruktur: erwartete eigene input-Chain mit WLAN-Sperre fehlt.')
+selector = lines[anchors[0]].split()[0]
+rule = f'    {selector} "{interface}" ip daddr {address} tcp dport 443 accept comment "fragebogenpi-https"\n'
 if marked:
     if len(marked) != 1 or lines[marked[0]].strip() != rule.strip() or marked[0] >= anchors[0]:
         raise SystemExit('Vorhandene markierte HTTPS-Regel passt nicht zur WLAN-IP.')
@@ -3251,28 +3423,37 @@ setup_firewall_nftables_wlan_only() {
   local web_mode="$1"
 
   local nftconf="$NFTABLES_CONF"
+  mkdir -p "$(dirname "$nftconf")"
   backup_file "$nftconf"
-
-  local web_allow_rule='    iif "'${AP_INTERFACE}'" ip daddr '${AP_IP}' tcp dport 80 accept'
-  if [[ "$web_mode" == "https" ]]; then
-    web_allow_rule='    iif "'${AP_INTERFACE}'" ip daddr '${AP_IP}' tcp dport { 80, 443 } accept'
+  if [[ "$NETWORK_MODE" == "external" ]]; then
+    nftconf="$(mktemp "${NFTABLES_CONF}.XXXXXX")"
+    trap 'rm -f "$nftconf"; trap - RETURN' RETURN
   fi
 
-  cat > "$nftconf" <<EOF
-#!/usr/sbin/nft -f
+  local suffix="" web_ports="80"
+  [[ "$NETWORK_MODE" != "external" ]] || suffix="name"
+  [[ "$web_mode" != "https" ]] || web_ports="{ 80, 443 }"
+
+  # Die VM lädt nur diese Tabelle. add/delete ersetzt sie in derselben nft-Transaktion.
+  if [[ "$NETWORK_MODE" == "external" ]]; then
+    printf '%s\n' 'add table inet fragebogenpi' 'delete table inet fragebogenpi' > "$nftconf"
+  else
+    printf '%s\n' '#!/usr/sbin/nft -f' > "$nftconf"
+  fi
+  cat >> "$nftconf" <<EOF
 
 table inet fragebogenpi {
   chain input {
     type filter hook input priority 0;
     policy accept;
 
-    iif "${AP_INTERFACE}" ct state established,related accept
-    iif "${AP_INTERFACE}" tcp dport 22 drop
-    iif "${AP_INTERFACE}" udp dport { 67, 68 } accept
-    iif "${AP_INTERFACE}" udp dport 53 accept
-    iif "${AP_INTERFACE}" ip saddr ${AP_SUBNET_CIDR} ip daddr ${AP_IP} udp dport 123 accept comment "fragebogenpi-ntp"
-${web_allow_rule}
-    iif "${AP_INTERFACE}" drop
+    iif${suffix} "${AP_INTERFACE}" ct state established,related accept
+    iif${suffix} "${AP_INTERFACE}" tcp dport 22 drop
+    iif${suffix} "${AP_INTERFACE}" udp dport { 67, 68 } accept
+    iif${suffix} "${AP_INTERFACE}" udp dport 53 accept
+    iif${suffix} "${AP_INTERFACE}" ip saddr ${AP_SUBNET_CIDR} ip daddr ${AP_IP} udp dport 123 accept comment "fragebogenpi-ntp"
+    iif${suffix} "${AP_INTERFACE}" ip daddr ${AP_IP} tcp dport ${web_ports} accept
+    iif${suffix} "${AP_INTERFACE}" drop
   }
 
   chain forward {
@@ -3280,8 +3461,8 @@ ${web_allow_rule}
     policy accept;
 
     # Kein Routing zwischen WLAN und anderen Interfaces
-    iif "${AP_INTERFACE}" drop
-    oif "${AP_INTERFACE}" drop
+    iif${suffix} "${AP_INTERFACE}" drop
+    oif${suffix} "${AP_INTERFACE}" drop
   }
 
   chain output {
@@ -3291,8 +3472,21 @@ ${web_allow_rule}
 }
 EOF
 
-  systemctl enable --now nftables
-  systemctl restart nftables
+  if [[ "$NETWORK_MODE" == "external" ]]; then
+    nft -c -f "$nftconf"
+    nft -f "$nftconf"
+    mv -f "$nftconf" "$NFTABLES_CONF"
+    trap - RETURN
+    local include="include \"$NFTABLES_CONF\""
+    if ! grep -Fxq "$include" "$NFTABLES_MAIN_CONF" 2>/dev/null; then
+      backup_file "$NFTABLES_MAIN_CONF"
+      printf '\n%s\n' "$include" >> "$NFTABLES_MAIN_CONF"
+    fi
+    systemctl enable nftables
+  else
+    systemctl enable --now nftables
+    systemctl restart nftables
+  fi
 
   cat > "$SYSCTL_CONF" <<EOF
 net.ipv4.ip_forward=0
@@ -3531,6 +3725,16 @@ download_bootstrap_files_to_webroot() {
   ok "Bootstrap abgeschlossen: ${count_ok} Datei(en) geladen (Kommentare/leer: ${count_skipped})"
 }
 
+print_questionnaire_connection() {
+  if [[ "$NETWORK_MODE" == "ap" ]]; then
+    echo "WLAN SSID:        ${AP_SSID}"
+    echo "WLAN Passwort:    $1"
+  else
+    echo "Fragebogennetz:   ${AP_INTERFACE} (WLAN über externen Access Point)"
+  fi
+  echo "Fragebogenserver: ${AP_IP}"
+}
+
 write_credentials_file_if_requested() {
   local want="$1"
   local web_mode="$2"
@@ -3567,8 +3771,8 @@ write_credentials_file_if_requested() {
     echo
     echo "== Netzwerk / Erreichbarkeit =="
     echo "LAN IP (aktuell): ${lan_ip:-<unbekannt>}"
-    echo "LAN MAC (eth0):   ${lan_mac:-<unbekannt>}"
-    echo "WLAN MAC (wlan0): ${ap_mac:-<unbekannt>}"
+    echo "LAN MAC (${LAN_INTERFACE}):   ${lan_mac:-<unbekannt>}"
+    echo "Fragebogennetz MAC (${AP_INTERFACE}): ${ap_mac:-<unbekannt>}"
     echo
     echo "HTTP/HTTPS:"
     echo "  - http(s)://${HOSTNAME_FQDN}/        (nur wenn Router/DNS Name auflöst)"
@@ -3576,9 +3780,7 @@ write_credentials_file_if_requested() {
     echo "  - http(s)://<IP-Adresse>/"
     echo
     echo "== WLAN (isoliert) =="
-    echo "SSID: ${AP_SSID}"
-    echo "WLAN Passwort: ${wifi_pw}"
-    echo "WLAN IP (Pi): ${AP_IP}"
+    print_questionnaire_connection "$wifi_pw"
     echo "Webserver (WLAN): http://${AP_IP}/"
     if [[ "$web_mode" == "https" ]]; then
       echo "Webserver (WLAN): https://${AP_IP}/ (eigene Root-CA)"
@@ -3670,17 +3872,14 @@ main() {
 
   log "Starte Setup 'fragebogenpi' (v${VERSION})..."
 
-  if [[ ! -d /sys/class/net/${AP_INTERFACE} ]]; then
-    die "Interface ${AP_INTERFACE} nicht gefunden."
-  fi
-  if [[ ! -d /sys/class/net/${LAN_INTERFACE} ]]; then
-    warn "Interface ${LAN_INTERFACE} nicht gefunden (LAN). Samba/Bindung gilt dann evtl. nicht."
-  fi
-
   local mode="full"
   if [[ -d "${SHARE_BASE}" ]]; then
     mode="$(ask_choice_existing_install)"
   fi
+
+  case "$mode" in
+    full|https-only|time-server) load_network_config ;;
+  esac
 
   if [[ "$mode" == "https-only" ]]; then
     setup_https_only
@@ -3822,9 +4021,13 @@ main() {
   # ------------------------------------------------------
   step "Konfiguration abfragen"
   local wifi_pw web_mode protect_shares samba_pw admin_pw save_creds
+  select_network_interfaces
   ask_hostname_setup
-  ask_ap_ssid_setup
-  wifi_pw="$(rand_pw)"
+  wifi_pw=""
+  if [[ "$NETWORK_MODE" == "ap" ]]; then
+    ask_ap_ssid_setup
+    wifi_pw="$(rand_pw)"
+  fi
   web_mode="$(ask_choice_http_https)"
   ask_tablet_count
 
@@ -3867,18 +4070,23 @@ main() {
   setup_share_dirs "$WAITING_ROOM_ENABLED"
   setup_webroot_perms
 
+  if [[ "$NETWORK_MODE" == "external" ]]; then
+    setup_firewall_nftables_wlan_only "$web_mode"
+  fi
   setup_samba "$protect_shares" "$samba_pw" "$admin_pw" "$extra_users_space" "$WAITING_ROOM_ENABLED"
 
-  configure_nm_unmanage_wlan0
   configure_ap_ip
+  save_network_config
   write_and_activate_chrony_server_config
-  setup_ap_hostapd_dnsmasq "$wifi_pw"
+  setup_questionnaire_network "$wifi_pw"
   setup_apache_instances "$web_mode"
   if [[ "$WAITING_ROOM_ENABLED" == "yes" ]]; then
     setup_waiting_room_interface
   fi
 
-  setup_firewall_nftables_wlan_only "$web_mode"
+  if [[ "$NETWORK_MODE" == "ap" ]]; then
+    setup_firewall_nftables_wlan_only "$web_mode"
+  fi
   ensure_sshd_normal_listen
 
   configure_php_settings
@@ -3908,9 +4116,7 @@ main() {
   echo "  - http(s)://${HOSTNAME_FQDN}.local/  -> mDNS/Bonjour (empfohlen)"
   echo "  - http(s)://<IP-Adresse>/        -> funktioniert immer"
   echo
-  echo "WLAN SSID:        ${AP_SSID}"
-  echo "WLAN Passwort:    ${wifi_pw}"
-  echo "WLAN IP (Pi):     ${AP_IP}"
+  print_questionnaire_connection "$wifi_pw"
   echo "Zeitserver (WLAN): ${AP_IP}:123/UDP (per DHCP-Option 42)"
   echo "Webserver (WLAN): http://${AP_IP}/"
   if [[ "$web_mode" == "https" ]]; then
@@ -3921,10 +4127,10 @@ main() {
   echo "Apache Isolation: WLAN nutzt fragebogenpi-apache-wlan.service; Standard-apache2 ist LAN-gebunden."
   echo
   echo "LAN IP (aktuell): ${lan_ip:-<unbekannt>}"
-  echo "LAN MAC (eth0):   ${lan_mac:-<unbekannt>}"
-  echo "WLAN MAC (wlan0): ${ap_mac:-<unbekannt>}"
+  echo "LAN MAC (${LAN_INTERFACE}):   ${lan_mac:-<unbekannt>}"
+  echo "Fragebogennetz MAC (${AP_INTERFACE}): ${ap_mac:-<unbekannt>}"
   echo
-  echo "Samba Shares (nur LAN/eth0, nicht WLAN):"
+  echo "Samba Shares (Praxis-LAN auf ${LAN_INTERFACE}):"
   echo "  \\\\<LAN-IP-des-Pi>\\GDT      -> ${SHARE_GDT}"
   echo "  \\\\<LAN-IP-des-Pi>\\PDF      -> ${SHARE_PDF}"
   echo "  \\\\<LAN-IP-des-Pi>\\formulare -> ${SHARE_FORMULARE}"

@@ -22,7 +22,7 @@ Modus 2 aktualisiert weiterhin nur Webdateien und installiert diese Erweiterung
 nicht. Der Installer enthält alle neuen Hilfsprogramme selbst; kein zusätzlicher
 Download und kein Python-Paket aus PyPI ist erforderlich.
 
-Modus 7 ermittelt die tatsächliche IPv4-Adresse auf `wlan0` und gleicht sie mit
+Modus 7 ermittelt die tatsächliche IPv4-Adresse auf dem Fragebogenadapter (am Pi `wlan0`, auf der VM der gespeicherte Adapter) und gleicht sie mit
 der bestehenden Apache-Konfiguration ab. Er übernimmt den vorhandenen
 Apache-Servernamen und ergänzt dessen DNS-SANs (Name und Name.local). Es wird
 kein fremder Hostname wie `kienzlebox` pauschal angenommen. Das Zertifikat enthält

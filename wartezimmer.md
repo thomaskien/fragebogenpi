@@ -1,6 +1,6 @@
 # fragebogenpi Wartezimmerbildschirm – Spezifikation v1.5.8
 
-Stand: 2026-09-29
+Stand: 2026-12-10
 
 ## Zweck
 
@@ -14,7 +14,7 @@ niemals an den Wartezimmer-Pi übertragen.
 
 ## Systemarchitektur
 
-### Zentraler fragebogenpi 1.7.1
+### Zentraler fragebogenpi 1.7.5
 
 - Die Praxissoftware schreibt Auftragsdateien über LAN/SMB in den separaten
   Share:
@@ -24,7 +24,7 @@ niemals an den Wartezimmer-Pi übertragen.
   -> /srv/fragebogenpi/wartezimmer-GDT
   ```
 
-- Samba bleibt ausschließlich über `eth0` erreichbar.
+- Samba ist im Praxis-LAN erreichbar, am Raspberry Pi über `eth0`, auf einer VM über den gewählten Praxisadapter.
 - Die GDT-Dateien liegen außerhalb des WLAN-Webroots.
 - Im WLAN-Webroot stellt `wartezimmer-server.php` die einzige
   Wartezimmer-Schnittstelle bereit.
@@ -86,6 +86,14 @@ Aus der GDT-Datei werden ausschließlich folgende Felder gelesen:
 
 - `3102`: Vorname
 - `3101`: Nachname
+
+Seit Haupt-Pi-Version 1.7.5 verwendet `wartezimmer-server.php` dieselbe
+Zeichenkonvertierung wie `tablet.php`: gültiges UTF-8 bleibt beim Dekodieren
+erhalten, sonst wird zuerst CP437 verwendet. Anschließend werden die Namen
+vor der konfigurierten Kürzung in ASCII umgesetzt, insbesondere
+`ä/ö/ü/ß` als `ae/oe/ue/ss` (entsprechend auch die Großbuchstaben).
+Beispiel: `Müller` wird vollständig als `Mueller`, bei zwei Stellen mit Punkt
+als `Mu.` angezeigt. Die Korrektur erfolgt ausschließlich auf dem Haupt-Pi.
 
 Der fragebogenpi-Installer fragt Vor- und Nachname unabhängig voneinander ab:
 

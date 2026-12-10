@@ -94,13 +94,51 @@ Das Projekt richtet einen Raspberry Pi so ein, dass:
 
 ## Installation
 
-einloggen in den raspberry pi über SSH oder mit tastatur und maus eine kommandozeile öffnen
+Auf dem Raspberry Pi oder in der VM ein Terminal öffnen, lokal oder per SSH.
 
 ```bash
 wget -O fragebogenpi.sh https://raw.githubusercontent.com/thomaskien/fragebogenpi/refs/heads/main/fragebogenpi.sh
 chmod +x fragebogenpi.sh
 sudo bash ./fragebogenpi.sh
 ```
+
+### VM mit externem WLAN oder VLAN
+
+Ab Installer **1.7.5** kann die Vollinstallation auf einem Debian-System mit systemd
+zwei vorhandene Netzwerkadapter verwenden. Auf einem Raspberry Pi richtet sie wie
+bisher den lokalen Access Point auf `wlan0` ein.
+
+1. Im Hypervisor einen Adapter mit dem Praxis-LAN und einen zweiten mit dem
+   isolierten WLAN-VLAN verbinden. Alternativ ein dauerhaft eingerichtetes
+   VLAN-Interface im Gast bereitstellen. Am externen Access Point die SSID diesem
+   VLAN zuordnen. Das VLAN braucht ein eigenes Segment ohne Router ins Praxis-LAN
+   oder Internet und ohne weiteren DHCP-Server.
+2. Den Praxisadapter wie gewohnt konfigurieren. Den Fragebogenadapter im Gast
+   ohne DHCP-Client und ohne Standardgateway bereitstellen. Der Installer setzt
+   `10.23.0.1/24`. Dieses Subnetz muss für das Fragebogennetz frei sein.
+3. Im Installer die angezeigten Adapternamen für beide Rollen eingeben,
+   beispielsweise `ens18` für das Praxis-LAN und `ens19` für das Fragebogennetz.
+   Samba läuft im Praxis-LAN. Im Fragebogennetz vergibt der Installer per DHCP
+   Adressen von `10.23.0.50` bis `10.23.0.150`. Die Tablets erreichen den Server
+   unter `10.23.0.1`. SSID und WLAN-Passwort werden am externen Access Point verwaltet.
+
+Die Zeitserver- und HTTPS-Updates übernehmen die Adapter aus
+`/etc/fragebogenpi/network-interfaces`.
+
+### Samba und GDT
+
+Die Vollinstallation setzt in `[global]` die drei Werte `smb2 leases = no`,
+`oplocks = no` und `level2 oplocks = no`. Sie gelten damit auch für `GDT` und
+`wartezimmer-GDT`. Hintergrund sind verzögert sichtbare GDT-Dateien, die der
+Server lokal erstellt oder entfernt. Windows kann mit diesen Einstellungen
+weniger zwischenspeichern, dadurch können zusätzliche SMB-Zugriffe entstehen.
+Für die Übernahme auf einem bestehenden Server genügen diese drei Zeilen unter
+`[global]` in `/etc/samba/smb.conf`, eine Prüfung mit `sudo testparm -s`, ein
+`sudo systemctl reload smbd` und das anschließende Neuverbinden der Windows-Freigaben.
+Die einzelnen Schritte und einen Funktionstest mit T2med beschreibt das
+[Wiki zum GDT-Austausch über Samba](https://github.com/thomaskien/fragebogenpi/wiki/Samba-und-GDT).
+
+### Bestehende Installationen aktualisieren
 
 Seit Installer **1.7.1** wird der Zeitserver bei einer Vollinstallation
 automatisch eingerichtet. Auf einem bereits eingerichteten fragebogenpi im
