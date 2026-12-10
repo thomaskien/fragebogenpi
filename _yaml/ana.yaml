@@ -1,9 +1,12 @@
 # anamnesebogen.yaml
 # Editierbarer Anamnesebogen (ohne hardcoded Top-Felder)
-# Version 2.3.6
+# Version 2.3.7
 # Autor: Dr. Thomas Kienzle
 #
 # Changelog (vollstaendig):
+# - 2.3.7: Eigene Vorerkrankungen und Dauermedikation klappen bei "Ja" auf.
+#          Angekreuzte Erkrankungen und Freitexte werden auch nach dem Zuklappen
+#          uebermittelt. Gesetzte Haekchen loesen weiterhin die passenden Folgeboegen aus.
 # - 1.7: Format meta + sections (editierbar), ohne hardcoded Top-Felder
 # - 1.8: "Keine ..." Optionen als erste Option (Allergien/Vorerkrankungen/Operationen);
 #        Keine Angaben sollen verloren gehen: alles Angekreuzte/ausgefuellte wird ausgegeben (auch bei Widerspruch)
@@ -68,7 +71,7 @@
 
 meta:
   title: "Anamnese"
-  version: "2.3.6"
+  version: "2.3.7"
   language: "de"
   form_ids: [ana, anam]
 
@@ -164,8 +167,19 @@ sections:
 
 
   - title: "Eigene Vorerkrankungen"
-    type: checklist
+    gdt_output: false
     questions:
+      - id: vorerkrankungen_bekannt
+        label: "Sind bei Ihnen chronische Erkrankungen oder Vorerkrankungen bekannt?"
+        type: yesno
+
+  - title: "Welche Erkrankungen sind Ihnen bekannt?"
+    type: checklist
+    gdt_output: false
+    show_if: &vorerkrankungen_aufklappen
+      id: vorerkrankungen_bekannt
+      equals: "yes"
+    questions: &vorerkrankungen_liste
       - { id: vorerkrankung_keine, label: "Keine Vorerkrankungen bekannt" }
       - { id: krebserkrankung, label: "Krebserkrankung" }
 
@@ -238,11 +252,23 @@ sections:
 
 
   - title: "Weitere Vorerkrankungen / Sonstiges"
-    questions:
+    gdt_output: false
+    show_if: *vorerkrankungen_aufklappen
+    questions: &vorerkrankungen_freitext
       - id: vorerkrankungen_sonst
         label: "Weitere Vorerkrankungen / wichtige Hinweise"
         type: text
         multiline: true
+
+  # Dieselben Angaben fuer die GDT auswerten, auch wenn die Liste wieder zugeklappt ist.
+  - title: "Eigene Vorerkrankungen"
+    type: checklist
+    ui_output: false
+    questions: *vorerkrankungen_liste
+
+  - title: "Weitere Vorerkrankungen / Sonstiges"
+    ui_output: false
+    questions: *vorerkrankungen_freitext
 
 
   - title: "Operationen"
@@ -292,6 +318,29 @@ sections:
         label: "Details / weitere Informationen (Art + Jahr)"
         type: text
         multiline: true
+
+
+  - title: "Dauermedikation"
+    gdt_output: false
+    questions:
+      - id: dauermedikation
+        label: "Nehmen Sie regelmaessig Medikamente ein?"
+        type: yesno
+
+      - id: dauermedikation_details
+        label: "Bitte nennen Sie Name, Staerke und Einnahme Ihrer regelmaessigen Medikamente. (Wenn Sie einen Medikamentenplan haben, lassen Sie ihn bitte zusaetzlich am Empfang einscannen.)"
+        type: text
+        multiline: true
+        show_if:
+          id: dauermedikation
+          equals: "yes"
+
+  - title: "Dauermedikation"
+    ui_output: false
+    questions:
+      - id: dauermedikation_details
+        label: "Regelmaessige Medikamente"
+        type: text
 
 
   - title: "Blut / Gerinnung"
